@@ -1,0 +1,324 @@
+
+import React, { useState, useEffect, useRef, useCallback, useId, FC } from 'react';
+import ChartComponent from './components/ChartComponent.tsx';
+import { GoogleGenAI } from '@google/genai';
+import * as XLSX from 'xlsx';
+import type { 
+    ChartData, 
+    DashboardData, 
+    DayStatus,
+    KanbanItem,
+    RapidResponseState,
+    ChecklistItem,
+    TeamData,
+    Notification,
+    KaizenProject,
+    KaizenState,
+    TeamMember,
+    DataConnectorConfig,
+    DataConnectorType
+} from './types.ts';
+
+// --- DATA & INITIAL STATE ---
+const qData: ChartData[] = [{ name: 'D1', value: 2 }, { name: 'D2', value: 3 }, { name: 'D3', value: 1 }, { name: 'D4', value: 4 }, { name: 'D5', value: 2 }];
+const kData: ChartData[] = [{ name: 'D1', value: 5 }, { name: 'D2', value: 4 }, { name: 'D3', value: 6 }, { name: 'D4', value: 5 }, { name: 'D5', value: 7 }];
+const eData: ChartData[] = [{ name: 'D1', value: 8 }, { name: 'D2', value: 9 }, { name: 'D3', value: 7 }, { name: 'D4', value: 8 }, { name: 'D5', value: 9 }];
+
+const initialState: DashboardData = {
+  header: { month: new Date().toISOString().slice(0, 7), whop: 'WHOP-123' },
+  team: {
+    members: [{id: 'member-1', name: 'Laura G.'}, {id: 'member-2', name: 'Carlos P.'}, {id: 'member-3', name: 'Sofía M.'}],
+    taskDistribution: '',
+    ehsCross: ['safe', 'safe', 'safe', 'safe', 'unsafe', 'safe', 'safe', 'empty', 'safe', 'safe', 'unsafe', 'safe', 'safe', 'safe', 'safe', 'empty', 'safe', 'safe', 'safe', 'safe', 'safe', 'safe', 'safe', 'empty', 'safe', 'safe', 'safe', 'safe', 'safe', 'empty', 'empty'],
+    rotatingTasks: {
+      s5: [{ id: 's5-1', text: 'Limpieza de suelo', checked: true }, { id: 's5-2', text: 'Organizar herramientas', checked: true }, { id: 's5-3', text: 'Verificar contenedores', checked: false }],
+      gw: [
+          {id: 'gw-1', text: 'Revisar fugas de aceite en prensa #3', checked: true, warehouse: 'Almacén A', process: 'Prensado'},
+          {id: 'gw-2', text: 'Verificar etiquetado de seguridad', checked: false, warehouse: 'Almacén B', process: 'Ensamblaje'},
+          {id: 'gw-3', text: 'Confirmar orden en zona de carga', checked: false, warehouse: 'Muelle 1', process: 'Logística'},
+        ], 
+    },
+    previousShiftInfo: 'Prensa 3 requiere revisión de nivel de aceite. Producción en línea 2 fue 5% por encima del objetivo. El operario nuevo ha completado su formación en la línea 5.',
+  },
+  actions: {
+    rapidResponse: {
+      open: [{id: 'RR-1', fecha: '2024-05-20', problema: 'Fuga en prensa 3', equipo: 'Mecánico', responsable: 'member-1', fecha_vencimiento: '2024-05-22'}],
+      inProgress: [{id: 'RR-2', fecha: '2024-05-21', problema: 'Ajuste sensor línea 1', equipo: 'Eléctrico', responsable: 'member-2', fecha_vencimiento: '2024-05-23'}],
+      overdue: [{id: 'RR-4', fecha: '2024-05-18', problema: 'Calibración de balanza', equipo: 'Calidad', responsable: 'member-3', fecha_vencimiento: '2024-05-20'}],
+      closed: [{id: 'RR-3', fecha: '2024-05-19', problema: 'Cambio filtro aire', equipo: 'Mecánico', responsable: 'member-1', fecha_vencimiento: '2024-05-20'}],
+    },
+    kaizen: { 
+        projects: [{id: 'KZN-1', problema: 'Optimizar flujo de material en línea 2', fecha_maxima: '2024-07-15', equipo_soporte: 'Ingeniería', responsable: 'member-2', potential_solution: 'Implementar sistema de estanterías dinámicas.'}], 
+        inProgress: [{id: 'KZN-2', problema: 'Rediseñar soporte de herramienta', fecha_maxima: '2024-06-30', equipo_soporte: 'Mantenimiento', responsable: 'member-3', potential_solution: 'Fabricar un nuevo carro con soportes a medida.'}], 
+        done: [{id: 'KZN-3', problema: 'Implementar checklist digital', fecha_maxima: '2024-05-30', equipo_soporte: 'IT', responsable: 'member-1', potential_solution: 'Usar Power Apps para la digitalización.'}] 
+    },
+  },
+  workload: 'Carga de trabajo equilibrada. Pico de producción esperado para el turno de tarde en la línea de empaquetado.',
+  maintenanceCosts: '1,234.56 €',
+  lean: { dgAutocheck: 'OK', uniwin: 'OK', csMobile: 'Alerta' },
+  connectors: [], // No connectors needed for demo
+};
+
+
+// --- UI Sub-components (Modified for Demo) ---
+const Card: FC<{ children: React.ReactNode, className?: string }> = ({ children, className = '' }) => (
+  <div className={`bg-white rounded-lg shadow p-4 text-sm ${className}`}>{children}</div>
+);
+const CardTitle: FC<{ children: React.ReactNode, count?: number, className?: string }> = ({ children, count, className = '' }) => (
+  <h3 className={`font-bold text-slate-700 mb-3 text-base flex items-center ${className}`}>
+    {children}
+    {typeof count !== 'undefined' && <span className="ml-2 text-xs bg-red-100 text-red-700 font-semibold px-2 py-0.5 rounded-full">{count}</span>}
+  </h3>
+);
+
+const TeamList: FC<{ members: TeamMember[] }> = ({ members }) => {
+    return (
+        <div>
+            {members.map(member => (
+                <div key={member.id} className="flex justify-between items-center py-1.5 border-b border-slate-200 last:border-b-0">
+                    <span className="text-slate-700">{member.name}</span>
+                </div>
+            ))}
+        </div>
+    );
+};
+const ReportUploader: FC<{}> = () => {
+    return (
+        <div>
+            <button disabled className="w-full bg-slate-600 hover:bg-slate-700 text-white p-2 rounded-md text-xs font-bold disabled:bg-slate-400 disabled:cursor-not-allowed">
+                Subir Reporte Manual (Excel)
+            </button>
+        </div>
+    );
+};
+const EHS_Cross: FC<{ days: DayStatus[] }> = ({ days }) => {
+    const dayColors: Record<DayStatus, string> = { empty: 'bg-slate-200', safe: 'bg-green-400', unsafe: 'bg-red-500' };
+    return (
+        <div className="grid grid-cols-7 gap-1">
+            {days.map((status, index) => (
+                <div key={index} className={`h-6 w-full rounded-sm ${dayColors[status]} flex items-center justify-center text-white text-[10px] font-bold`}>
+                    {index + 1}
+                </div>
+            ))}
+        </div>
+    );
+};
+const KanbanColumn: FC<{ title: string, items: KanbanItem[], color: string, teamMembers: TeamMember[] }> = ({ title, items, color, teamMembers }) => {
+    return (
+        <div className={`p-2 rounded-lg flex flex-col bg-slate-100 flex-1`}>
+            <h4 className={`font-bold text-sm mb-2 text-slate-600 border-b-2 pb-1 ${color}`}>{title} ({items.length})</h4>
+            <div className="space-y-2 overflow-y-auto flex-grow min-h-[50px]">
+                {items.map(item => (
+                    <div key={item.id} className="bg-white p-2 rounded-md shadow border-l-4 border-red-400">
+                        <p className="text-xs font-semibold text-slate-800">{item.problema}</p>
+                        <p className="text-[10px] text-slate-500 mt-1">{item.equipo} • Vence: {item.fecha_vencimiento}</p>
+                        <select
+                            value={item.responsable || ''}
+                            disabled
+                            className="w-full mt-2 p-1 text-[10px] border-slate-200 rounded disabled:bg-slate-100 disabled:cursor-not-allowed"
+                        >
+                            <option value="">No asignado</option>
+                            {teamMembers.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}
+                        </select>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+};
+const KaizenColumn: FC<{ title: string, items: KaizenProject[], color: string, teamMembers: TeamMember[] }> = ({ title, items, color, teamMembers }) => {
+    return (
+        <div className={`p-2 rounded-lg flex flex-col bg-slate-100 flex-1`}>
+            <h4 className={`font-bold text-sm mb-2 text-slate-600 border-b-2 pb-1 ${color}`}>{title} ({items.length})</h4>
+            <div className="space-y-2 overflow-y-auto flex-grow min-h-[50px]">
+                {items.map(item => (
+                    <div key={item.id} className="bg-white p-2 rounded-md shadow border-l-4 border-sky-400">
+                        <p className="text-xs font-semibold text-slate-800">{item.problema}</p>
+                        <p className="text-[10px] text-slate-500 mt-1">{item.equipo_soporte} • Vence: {item.fecha_maxima}</p>
+                        {item.potential_solution && <p className="text-[10px] text-slate-600 mt-1 bg-sky-100/60 p-1 rounded">💡 {item.potential_solution}</p>}
+                        <select
+                            value={item.responsable || ''}
+                            disabled
+                            className="w-full mt-2 p-1 text-[10px] border-slate-200 rounded disabled:bg-slate-100 disabled:cursor-not-allowed"
+                        >
+                            <option value="">No asignado</option>
+                            {teamMembers.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}
+                        </select>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+};
+const Checklist: FC<{ title: string; items: ChecklistItem[]; }> = ({ title, items }) => {
+    return (
+        <div>
+            <div className="flex items-center justify-between">
+                <h5 className="font-semibold text-xs text-slate-600 mb-1">{title}</h5>
+            </div>
+            {items.map((item) => (
+                <div key={item.id} className="text-xs text-slate-700 py-1">
+                    <label className="flex items-start space-x-2">
+                        <input type="checkbox" checked={item.checked} readOnly disabled className="form-checkbox h-3.5 w-3.5 rounded-sm border-slate-300 text-red-500 focus:ring-red-500/50 mt-0.5" />
+                        <div>
+                            <span>{item.text}</span>
+                            {(item.warehouse || item.process) && <div className="text-slate-500 text-[10px]">{item.warehouse} &middot; {item.process}</div>}
+                        </div>
+                    </label>
+                </div>
+            ))}
+        </div>
+    );
+};
+
+const DemoBanner = () => (
+    <div className="bg-yellow-400 text-yellow-900 font-bold text-center p-2 rounded-lg mb-4 text-sm shadow-md">
+        <span role="img" aria-label="Warning sign" className="mr-2">⚠️</span>
+        Modo Demostración: La funcionalidad está desactivada. Este es un panel de solo lectura.
+    </div>
+);
+
+
+// --- APP COMPONENT ---
+
+export function App() {
+    const [data, setData] = useState<DashboardData>(initialState);
+
+    return (
+        <main className="bg-slate-100/70 min-h-screen text-slate-800 p-4 font-sans flex flex-col">
+            <DemoBanner />
+
+            {/* Header */}
+            <header className="flex justify-between items-center mb-4">
+                <h1 className="text-2xl font-bold text-slate-800">Factory Floor Dashboard</h1>
+                <div className="flex items-center space-x-2">
+                    <input type="month" value={data.header.month} readOnly className="p-2 border rounded-md text-sm disabled:bg-slate-200" />
+                    <input type="text" value={data.header.whop} readOnly placeholder="WHOP" className="p-2 border rounded-md text-sm w-24 disabled:bg-slate-200" />
+                    <button disabled className="p-2.5 rounded-md hover:bg-slate-200 disabled:opacity-50">
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-slate-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
+                    </button>
+                    <button disabled className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-md flex items-center space-x-2 text-sm disabled:bg-red-400 disabled:cursor-not-allowed">
+                        <span>✨</span>
+                        <span>Generar Resumen</span>
+                    </button>
+                </div>
+            </header>
+
+            {/* Main Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 flex-grow">
+                {/* Col 1: Team & Status */}
+                <div className="flex flex-col space-y-4">
+                    <Card>
+                        <CardTitle>Personas del equipo/turno</CardTitle>
+                        <TeamList members={data.team.members} />
+                    </Card>
+                    <Card>
+                        <CardTitle>Importar Reporte de Turno</CardTitle>
+                        <ReportUploader />
+                    </Card>
+                    <Card>
+                        <CardTitle>Información Turno Anterior</CardTitle>
+                        <textarea value={data.team.previousShiftInfo} readOnly rows={4} className="w-full text-xs p-2 border rounded-md disabled:bg-slate-100" />
+                    </Card>
+                    <Card className="flex-grow">
+                        <CardTitle>Cruz EHS</CardTitle>
+                        <EHS_Cross days={data.team.ehsCross} />
+                    </Card>
+                </div>
+
+                {/* Col 2: Rapid Response */}
+                <div className="flex flex-col space-y-4">
+                    <Card className="flex-1 flex flex-col">
+                        <CardTitle>Respuesta Rápida (Kanban)</CardTitle>
+                         <div className="grid grid-cols-2 gap-2 flex-grow">
+                            <KanbanColumn title="Abiertas" items={data.actions.rapidResponse.open} color="border-red-500" teamMembers={data.team.members} />
+                            <KanbanColumn title="En Curso" items={data.actions.rapidResponse.inProgress} color="border-yellow-500" teamMembers={data.team.members} />
+                            <KanbanColumn title="Vencidas" items={data.actions.rapidResponse.overdue} color="border-orange-500" teamMembers={data.team.members} />
+                            <KanbanColumn title="Cerradas" items={data.actions.rapidResponse.closed} color="border-green-500" teamMembers={data.team.members} />
+                        </div>
+                    </Card>
+                    
+                    <div className="grid grid-cols-3 gap-4">
+                        <Card>
+                            <CardTitle>Seguridad</CardTitle>
+                            <p className="text-xs text-slate-600">Sin incidentes reportados.</p>
+                        </Card>
+                        <Card>
+                            <CardTitle>Costes Mant.</CardTitle>
+                            <p className="text-2xl font-bold text-red-600">{data.maintenanceCosts}</p>
+                        </Card>
+                        <Card>
+                            <CardTitle>Estado LEAN</CardTitle>
+                            <div className="text-xs space-y-1">
+                                <div className="flex justify-between"><span>DG Autocheck:</span> <span className={`font-bold ${data.lean.dgAutocheck === 'OK' ? 'text-green-600' : 'text-red-600'}`}>{data.lean.dgAutocheck}</span></div>
+                                <div className="flex justify-between"><span>Uniwin:</span> <span className={`font-bold ${data.lean.uniwin === 'OK' ? 'text-green-600' : 'text-red-600'}`}>{data.lean.uniwin}</span></div>
+                                <div className="flex justify-between"><span>CS Mobile:</span> <span className={`font-bold ${data.lean.csMobile === 'OK' ? 'text-green-600' : 'text-red-600'}`}>{data.lean.csMobile}</span></div>
+                            </div>
+                        </Card>
+                    </div>
+                </div>
+
+                {/* Col 3: Kaizen & KPIs */}
+                <div className="flex flex-col space-y-4">
+                    <Card className="flex-1 flex flex-col">
+                        <CardTitle>KAIZEN</CardTitle>
+                        <div className="grid grid-cols-3 gap-2 flex-grow">
+                             <KaizenColumn title="Proyectos" items={data.actions.kaizen.projects} color="border-sky-500" teamMembers={data.team.members} />
+                             <KaizenColumn title="En Progreso" items={data.actions.kaizen.inProgress} color="border-indigo-500" teamMembers={data.team.members} />
+                             <KaizenColumn title="Hecho" items={data.actions.kaizen.done} color="border-purple-500" teamMembers={data.team.members} />
+                        </div>
+                    </Card>
+                    <Card>
+                        <CardTitle>Carga / Planificación</CardTitle>
+                        <input type="text" value={data.workload} readOnly className="w-full text-xs p-2 border rounded-md disabled:bg-slate-100" />
+                    </Card>
+                     <Card>
+                        <CardTitle>Tareas Rotativas</CardTitle>
+                        <div className="grid grid-cols-2 gap-4">
+                            <Checklist title="5S" items={data.team.rotatingTasks.s5} />
+                            <Checklist title="GW" items={data.team.rotatingTasks.gw} />
+                        </div>
+                    </Card>
+                    <Card>
+                        <CardTitle>Indicadores Clave</CardTitle>
+                        <div className="grid grid-cols-5 gap-2 h-28">
+                            <div className="flex flex-col items-center justify-center text-center">
+                               <p className="font-bold text-xs text-slate-500 mb-1">Resp. Rápida</p>
+                               <div className="grid grid-cols-2 gap-1 text-[10px] w-full">
+                                   <div className="bg-red-100/80 p-1 rounded">
+                                       <p className="font-bold text-red-700 text-lg">{data.actions.rapidResponse.open.length}</p>
+                                       <p className="text-red-600">Abiertas</p>
+                                   </div>
+                                   <div className="bg-yellow-100/80 p-1 rounded">
+                                       <p className="font-bold text-yellow-700 text-lg">{data.actions.rapidResponse.inProgress.length}</p>
+                                       <p className="text-yellow-600">En Curso</p>
+                                   </div>
+                                    <div className="bg-orange-100/80 p-1 rounded">
+                                       <p className="font-bold text-orange-700 text-lg">{data.actions.rapidResponse.overdue.length}</p>
+                                       <p className="text-orange-600">Vencidas</p>
+                                   </div>
+                                    <div className="bg-green-100/80 p-1 rounded">
+                                       <p className="font-bold text-green-700 text-lg">{data.actions.rapidResponse.closed.length}</p>
+                                       <p className="text-green-600">Cerradas</p>
+                                   </div>
+                               </div>
+                            </div>
+                             <div className="flex flex-col items-center justify-center text-center">
+                               <p className="font-bold text-xs text-slate-500 mb-1">KAIZEN</p>
+                                <div className="space-y-1 text-[10px] w-full">
+                                    <div className="bg-sky-100/80 p-1 rounded flex justify-between items-center"><span>Proyectos:</span> <span className="font-bold text-sky-700">{data.actions.kaizen.projects.length}</span></div>
+                                    <div className="bg-indigo-100/80 p-1 rounded flex justify-between items-center"><span>En Progreso:</span> <span className="font-bold text-indigo-700">{data.actions.kaizen.inProgress.length}</span></div>
+                                    <div className="bg-purple-100/80 p-1 rounded flex justify-between items-center"><span>Hecho:</span> <span className="font-bold text-purple-700">{data.actions.kaizen.done.length}</span></div>
+                                </div>
+                            </div>
+                            <ChartComponent data={qData} color="#ef4444" />
+                            <ChartComponent data={kData} color="#f97316" />
+                            <ChartComponent data={eData} color="#22c55e" />
+                        </div>
+                    </Card>
+                </div>
+            </div>
+
+        </main>
+    );
+}
